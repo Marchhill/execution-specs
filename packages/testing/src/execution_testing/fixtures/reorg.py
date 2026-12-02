@@ -47,6 +47,7 @@ from execution_testing.base_types import (
 from .blockchain import (
     EngineAPIErrorCode,
     EngineFixtureCommon,
+    ExceptionInstanceOrList,
     FixtureHeader,
     FixtureNewPayloadRequest,
     PayloadAttributes,
@@ -465,6 +466,34 @@ class AssertTxStatusStep(StepBase):
         return [self.tx]
 
 
+class ServePeerStep(StepBase):
+    """
+    Serve the chain from genesis to ``head`` from a devp2p peer, which the
+    consumer dials into the client on the first such step.
+    """
+
+    type: Literal["servePeer"] = "servePeer"
+    head: BlockLabel
+
+    def label_refs(self) -> List[str]:
+        """The tip of the served chain."""
+        return [self.head]
+
+
+class AwaitHeadStep(StepBase):
+    """
+    Wait until ``eth_getBlockByNumber("latest")`` is ``latest``, which the
+    client reaches by syncing from the peer.
+    """
+
+    type: Literal["awaitHead"] = "awaitHead"
+    latest: BlockLabel
+
+    def label_refs(self) -> List[str]:
+        """The awaited head."""
+        return [self.latest]
+
+
 Step = Annotated[
     Union[
         NewPayloadStep,
@@ -477,6 +506,8 @@ Step = Annotated[
         AssertLogsStep,
         SendRawTransactionStep,
         AssertTxStatusStep,
+        ServePeerStep,
+        AwaitHeadStep,
     ],
     Field(discriminator="type"),
 ]
@@ -490,6 +521,13 @@ class FixtureReorgBlock(CamelModel):
 
     parent: BlockRef
     payload: FixtureNewPayloadRequest
+    validation_error: ExceptionInstanceOrList | None = None
+    """
+    Set for an invalid block only: the exceptions a client may report for
+    it, including ``BlockException.INVALID_BLOCK_HASH`` for a payload that
+    does not hash to its ``blockHash``. Informative: a client is judged by
+    the ``expect`` of the steps.
+    """
 
     @property
     def block_hash(self) -> Hash:
@@ -569,6 +607,15 @@ class BlockchainEngineReorgFixture(EngineFixtureCommon):
         for label, block in self.blocks.items():
             result[block.block_hash] = label
         return result
+
+    def chain_to(self, label: str) -> List[FixtureNewPayloadRequest]:
+        """Payloads of the blocks from genesis (exclusive) to ``label``."""
+        payloads = []
+        while label != GENESIS_LABEL:
+            block = self.blocks[label]
+            payloads.append(block.payload)
+            label = block.parent
+        return payloads[::-1]
 
     def tx_rlp(self, ref: TxRef) -> Bytes:
         """Raw transaction bytes referenced by ``ref``."""
