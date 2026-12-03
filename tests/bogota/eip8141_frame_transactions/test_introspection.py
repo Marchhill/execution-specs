@@ -87,7 +87,6 @@ def probe_transaction(sender: EOA, probe: Address) -> Transaction:
         pytest.param(Spec.TXPARAM_BLOB_COUNT, 0, id="blob_count"),
         pytest.param(Spec.TXPARAM_FRAME_COUNT, 3, id="frame_count"),
         pytest.param(Spec.TXPARAM_CURRENT_FRAME_INDEX, 2, id="frame_index"),
-        pytest.param(Spec.TXPARAM_PROOF_COUNT, 1, id="proof_count"),
     ],
 )
 def test_txparam(
@@ -116,26 +115,27 @@ def test_txparam_sender_and_sig_hash(
     """
     Read the sender and the canonical signature hash through `TXPARAM`.
 
-    The canonical hash covers the proof frame's claim and the length of
-    its proof, which signs the hash, so its value is not known when the
-    test is authored and the probe can only pin that it reads back
-    nonzero.
+    The canonical hash elides the proof of the sender's proof frame, so
+    it is not the hash that identifies the transaction, which covers
+    that proof.
     """
     sender = pre.fund_eoa()
     probe = pre.deploy_contract(
         code=Op.SSTORE(SLOT_RESULT, Op.TXPARAM(Spec.TXPARAM_SENDER))
-        + Op.SSTORE(
-            SLOT_RESULT + 1,
-            Op.ISZERO(Op.TXPARAM(Spec.TXPARAM_SIG_HASH)),
-        )
+        + Op.SSTORE(SLOT_RESULT + 1, Op.TXPARAM(Spec.TXPARAM_SIG_HASH))
         + Op.STOP
     )
+    tx = probe_transaction(sender, probe)
+    sig_hash = tx.rlp_signing_bytes().keccak256()
+    assert sig_hash != tx.hash
 
     state_test(
         pre=pre,
-        tx=probe_transaction(sender, probe),
+        tx=tx,
         post={
-            probe: Account(storage={SLOT_RESULT: sender, SLOT_RESULT + 1: 0})
+            probe: Account(
+                storage={SLOT_RESULT: sender, SLOT_RESULT + 1: sig_hash}
+            )
         },
     )
 
@@ -194,7 +194,6 @@ def test_txparam_state_gas_left(
             Spec.APPROVE_EXECUTION_AND_PAYMENT,
             id="allowed_scope",
         ),
-        pytest.param(1, Spec.FRAMEPARAM_DATA_LENGTH, 1, id="proof_index_data"),
         pytest.param(
             1,
             Spec.FRAMEPARAM_EXECUTION_GAS_LIMIT,
@@ -473,6 +472,18 @@ def test_frameparam_halts(
             Op.POP(Op.TXPARAM(0x06)),
             id="txparam_removed_max_cost",
         ),
+        # The transaction no longer reports how many proof frames it
+        # has: code tests for a claim with `HASCLAIM` instead.
+        pytest.param(
+            Op.POP(Op.TXPARAM(0x0B)),
+            id="txparam_removed_proof_count",
+        ),
+        # `HASCLAIM` takes a verifier, a key and a message, so two
+        # operands underflow the stack.
+        pytest.param(
+            Op.PUSH0 + Op.PUSH0 + Op.HASCLAIM + Op.POP,
+            id="hasclaim_two_operands",
+        ),
         pytest.param(
             Op.POP(Op.FRAMEDATALOAD(0, 3)),
             id="framedataload_frame_index_out_of_bounds",
@@ -490,9 +501,10 @@ def test_introspection_halts(
 ) -> None:
     """
     `TXPARAM`, `FRAMEDATALOAD` and `FRAMEDATACOPY` halt exceptionally on
-    undefined selectors and out of bounds indices. The halt fails the
-    frame without invalidating the transaction, because the frame does
-    not run in `VERIFY` mode.
+    undefined selectors and out of bounds indices, and `HASCLAIM` on
+    fewer than its three operands. The halt fails the frame without
+    invalidating the transaction, because the frame does not run in
+    `VERIFY` mode.
 
     The probe transaction carries three frames, so frame index 3 is the
     first index out of bounds. The probe writes a marker before the
@@ -527,7 +539,7 @@ def test_introspection_halts(
             id="tail_zero_padded",
         ),
         pytest.param(2, 64, 0, id="past_the_end"),
-        pytest.param(1, 0, 0, id="one_byte_frame_data"),
+        pytest.param(1, 0, 0, id="empty_frame_data"),
     ],
 )
 def test_framedataload(
