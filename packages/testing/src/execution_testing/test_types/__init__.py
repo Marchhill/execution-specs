@@ -83,7 +83,6 @@ from .transaction_types import (
     TransactionDefaults,
     TransactionTestMetadata,
     TransactionType,
-    proof_verifier_input,
 )
 from .utils import Removable, keccak256
 
@@ -157,7 +156,6 @@ __all__ = (
     "eoa_from_hash",
     "keccak256",
     "p256_sign",
-    "proof_verifier_input",
     "relay_contract_code",
     "verify_frame_transaction_receipt",
     "verify_log",
